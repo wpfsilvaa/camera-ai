@@ -122,6 +122,8 @@ avatars = Avatars()
 weather = Weather(config)
 greeted = {'id': None}   # Last greeting sent to the screen: its messages go out once.
 message_planner = MessagePlanner(person_messages)
+# Mínimo de tela ligada após ver alguém: com a tela apagada a cozinha escurece e a câmera perde a pessoa, o que fazia a tela piscar.
+SCREEN_MIN_HOLD = 180
 screen_state = {'until': 0}   # Until when the panel stays on after someone was in view (night, panel-off mode).
 light_state = {'until': 0}    # Until when the night light stays on after someone was in view.
 bright_state = {'until': 0}   # Until when the screen stays bright after someone was in view (night dimming).
@@ -161,7 +163,7 @@ def vigia_for_kitchen():
     if screen_power_saving(settings, bool(info['night'])):
         # Panel switched off (at night with that look, or by day with the daytime option): on while someone is in view, on a call, or for a while after.
         if camera.get('people') or notebook.call.get('state') in ('ringing', 'answered'):
-            screen_state['until'] = now + settings.kiosk_screen_off_after
+            screen_state['until'] = now + max(settings.kiosk_screen_off_after, SCREEN_MIN_HOLD)
         info['screen'] = 'off' if now >= screen_state['until'] else 'on'
         info['screen_hold'] = settings.kiosk_screen_off_after
     if settings.notebook_call_enabled:
