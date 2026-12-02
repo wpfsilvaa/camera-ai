@@ -38,7 +38,7 @@ CAM_VAAPI = """  cam:
       -hwaccel vaapi -hwaccel_device {render} -hwaccel_output_format vaapi
       -f v4l2 -input_format mjpeg -video_size {size} -framerate {fps}
       -i {webcam}
-      -an -vf scale_vaapi=format=nv12 -c:v h264_vaapi -b:v 6M -maxrate 6M -g 60 -bf 0
+      -an -vf scale_vaapi=format=nv12 -c:v h264_vaapi -b:v {bitrate} -maxrate {bitrate} -g 60 -bf 0
       -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH
     runOnInitRestart: yes
 """
@@ -47,7 +47,7 @@ CAM_SOFT = """  cam:
       ffmpeg -nostdin -hide_banner -loglevel warning
       -f v4l2 -video_size {size} -framerate {fps}
       -i {webcam}
-      -an -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -b:v 3M -maxrate 3M -g 60 -bf 0
+      -an -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -b:v {bitrate} -maxrate {bitrate} -g 60 -bf 0
       -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:$RTSP_PORT/$MTX_PATH
     runOnInitRestart: yes
 """
@@ -97,11 +97,12 @@ AUDIO = """
   # Rosto de quem atendeu a chamada do botão: o painel publica (WHIP) e a tela do quiosque lê (WHEP).
   face: {}
 """
+BITRATE = re.compile(r'^([1-9]|1\d|20)M$')   # câmera principal: 1M a 20M inteiros
 IP = re.compile(r'^[0-9a-fA-F:.]+$')
 SAFE = re.compile(r'^[A-Za-z0-9_./:+-]+$')   # caminhos e nomes sem espaços nem caracteres que o YAML/ffmpeg interpretariam
 
 
-def render(servers, webcam, ifaces=('wlan0',), vaapi=False, render_node='/dev/dri/renderD128', driver='', size='1280x720', fps=30):
+def render(servers, webcam, ifaces=('wlan0',), vaapi=False, render_node='/dev/dri/renderD128', driver='', size='1280x720', fps=30, bitrate=''):
     servers = list(servers)
     if not servers or not all(IP.match(ip) for ip in servers):
         raise ValueError('Informe o IP do computador do painel (ex.: 192.168.0.10).')
@@ -112,10 +113,13 @@ def render(servers, webcam, ifaces=('wlan0',), vaapi=False, render_node='/dev/dr
         raise ValueError('Resolução ou quadros por segundo inválidos.')
     if driver and not SAFE.match(driver):
         raise ValueError(f'Driver inválido: {driver!r}')
+    bitrate = bitrate or ('6M' if vaapi else '3M')
+    if not BITRATE.match(bitrate):
+        raise ValueError('Taxa de vídeo inválida (use de 1M a 20M, ex.: 6M).')
     env = f'      env LIBVA_DRIVER_NAME={driver}\n' if driver else ''
     ips = ', '.join(['127.0.0.1', '"::1"', *servers])
     text = HEADER.format(servers=', '.join(servers), ips=ips, ifaces=', '.join([*ifaces, 'tailscale0']))
-    fields = dict(env=env, render=render_node, webcam=webcam, size=size, fps=int(fps))
+    fields = dict(bitrate=bitrate, env=env, render=render_node, webcam=webcam, size=size, fps=int(fps))
     text += (CAM_VAAPI if vaapi else CAM_SOFT).format(**fields) + (LITE_VAAPI if vaapi else LITE_SOFT).format(**fields) + AUDIO
     return text
 
@@ -130,9 +134,10 @@ def main(argv=None):
     p.add_argument('--vaapi-driver', default='', help='ex.: i965 para Intel antiga; vazio = automático')
     p.add_argument('--size', default='1280x720')
     p.add_argument('--fps', type=int, default=30)
+    p.add_argument('--bitrate', default='', help='taxa do vídeo da câmera, de 1M a 20M (padrão: 6M com VAAPI, 3M em software)')
     a = p.parse_args(argv)
     try:
-        sys.stdout.write(render(a.server_ip, a.webcam, a.iface or ['wlan0'], a.vaapi, a.render_node, a.vaapi_driver, a.size, a.fps))
+        sys.stdout.write(render(a.server_ip, a.webcam, a.iface or ['wlan0'], a.vaapi, a.render_node, a.vaapi_driver, a.size, a.fps, a.bitrate))
     except ValueError as error:
         print(f'Erro: {error}', file=sys.stderr)
         return 2

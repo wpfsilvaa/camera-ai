@@ -31,6 +31,14 @@ class RenderMediaMtx(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.render(['1.2.3.4'], '/dev/video0', size='huge')
 
+    def test_bitrate(self):
+        self.assertIn('-b:v 6M -maxrate 6M', mod.render(['1.2.3.4'], '/dev/video0', vaapi=True))
+        self.assertIn('-b:v 3M -maxrate 3M', mod.render(['1.2.3.4'], '/dev/video0'))
+        self.assertIn('-b:v 15M -maxrate 15M', mod.render(['1.2.3.4'], '/dev/video0', vaapi=True, bitrate='15M'))
+        for bad in ('0M', '21M', '15', '6M -x', '1.5M'):
+            with self.assertRaises(ValueError):
+                mod.render(['1.2.3.4'], '/dev/video0', bitrate=bad)
+
     def test_valid_yaml_structure(self):
         import yaml  # só se disponível
         data = yaml.safe_load(mod.render(['192.168.0.10'], '/dev/video0'))
