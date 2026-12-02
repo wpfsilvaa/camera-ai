@@ -19,6 +19,21 @@ MAX_PHOTO_PIXELS = 16_000_000
 
 class PersonName(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+    relation: Literal['family', 'friend', 'visitor', 'service'] = 'family'
+    allowed_hours: str | None = Field(default=None, max_length=11)
+
+
+class PersonRelation(BaseModel):
+    relation: Literal['family', 'friend', 'visitor', 'service']
+    allowed_hours: str | None = Field(default=None, max_length=11)
+
+
+class VisitorRegistration(BaseModel):
+    track_id: int
+    name: str = Field(min_length=1, max_length=60)
+    relation: Literal['friend', 'visitor', 'service', 'family'] = 'visitor'
+    allowed_hours: str | None = Field(default=None, max_length=11)
+    sample_ids: list[str] = Field(default_factory=list, max_length=6)
 
 
 class PersonPhone(BaseModel):
@@ -84,7 +99,22 @@ def build(recognition, learning, on_forget=None):
         name = body.name.strip()
         if not name:
             raise HTTPException(422, 'Informe um nome.')
-        return {'id': call_service(recognition.create_person, name)}
+        return {'id': call_service(recognition.create_person, name, body.relation, body.allowed_hours)}
+
+    @router.put('/api/people/{person_id}/relation')
+    def set_relation(person_id: str, body: PersonRelation):
+        call_service(recognition.set_relation, person_id, body.relation, body.allowed_hours)
+        return {'ok': True}
+
+    @router.get('/api/visitors/unknown')
+    def unknown_visitors():
+        """Recent faces nobody named, for the "Quem é?" card."""
+        return recognition.unknown_visitors()
+
+    @router.post('/api/visitors/register', status_code=201)
+    def register_visitor(body: VisitorRegistration):
+        """Name an unknown face and teach it in one step."""
+        return {'id': call_service(recognition.register_visitor, body.track_id, body.name, body.relation, body.allowed_hours, body.sample_ids)}
 
     @router.patch('/api/people/{person_id}')
     def rename_person(person_id: str, body: PersonName):

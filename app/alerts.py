@@ -212,6 +212,15 @@ class Alerts:
                                 f'com o Modo rua ligado. Confira a foto e ligue para quem estiver por perto.',
                                 now, image=True, camera_id=camera_id)
 
+    def visit(self, kind, camera_id, message, jpeg, now=None):
+        """A named visitor arrived (or a prestador outside the agreed hours) or a stranger showed up: WhatsApp only, the web push went out already."""
+        now = now or time.time()
+        alert_id = f'{kind}-{camera_id}-{int(now)}'
+        if jpeg:
+            (IMAGES / f'{alert_id}.jpg').write_bytes(jpeg)
+        icon = '👤' if kind == 'unknown' else '🚪'
+        return self.raise_alert(alert_id, 'visit', f'{icon} {message}', now, image=bool(jpeg), camera_id=camera_id, notify=False)
+
     def restricted(self, camera_id, camera_name, jpeg, name, now=None, whatsapp=True):
         """Someone watched entered a restricted area (the fridge, in restricted mode): alert with the photo."""
         now = now or time.time()
@@ -221,7 +230,15 @@ class Alerts:
                                 f'⚠️ {name or "Uma pessoa"} entrou na área restrita da câmera {camera_name} ({clock(now)}). '
                                 f'O vídeo fica no histórico.', now, image=True, camera_id=camera_id, whatsapp=whatsapp)
 
-    def notebook_call(self, call_id, kind, jpeg, since, now=None, reminder=0, to_name='', skip=None):
+    @staticmethod
+    def other_person(who):
+        """"Marcos (amigo(a))" when somebody who is not the person watched pressed the button; None keeps the usual wording."""
+        if not who or not who.get('name') or who.get('monitored'):
+            return None
+        label = {'friend': 'amigo(a)', 'visitor': 'visita', 'service': 'prestador(a)'}.get(who.get('relation'))
+        return f'{who["name"]} ({label})' if label else who['name']
+
+    def notebook_call(self, call_id, kind, jpeg, since, now=None, reminder=0, to_name='', skip=None, who=None):
         """The kitchen notebook's button was pressed (kind "call" or "panic"): alert at once, then remind while nobody answers."""
         now = now or time.time()
         alert_id = f'{kind}-{call_id}' + (f'-r{reminder}' if reminder else '')
@@ -231,15 +248,18 @@ class Alerts:
         if jpeg:
             (IMAGES / f'{alert_id}.jpg').write_bytes(jpeg)
         e = terms(self.config.get().elder_relation)
+        other = self.other_person(who)
+        subject, pronoun = (other, other) if other else (e['your_rel'], e['he'])
         if kind == 'panic':
-            text = f'🚨 PEDIDO DE AJUDA: {e["your_rel"]} apertou o botão de ajuda no notebook da cozinha às {clock(since)}.'
+            text = f'🚨 PEDIDO DE AJUDA: {subject} apertou o botão de ajuda no notebook da cozinha às {clock(since)}.'
         else:
-            text = (f'📞 {e["Your_rel"]} está chamando {to_name} pelo notebook da cozinha ({clock(since)}).' if to_name
-                    else f'📞 {e["Your_rel"]} está chamando a família pelo notebook da cozinha ({clock(since)}).')
+            who_calls = other or e['Your_rel']
+            text = (f'📞 {who_calls} está chamando {to_name} pelo notebook da cozinha ({clock(since)}).' if to_name
+                    else f'📞 {who_calls} está chamando a família pelo notebook da cozinha ({clock(since)}).')
         if reminder:
             text = f'⏰ Ainda sem resposta há {elapsed(now - since)}. ' + text
         link = os.environ.get('PUBLIC_URL', '').rstrip('/')
-        text += ' Abra o painel e toque em Atender.' if kind == 'call' else f' Ligue para {e["he"]} agora ou abra o painel e toque em Atender.'
+        text += ' Abra o painel e toque em Atender.' if kind == 'call' else f' Ligue para {pronoun} agora ou abra o painel e toque em Atender.'
         if link:
             text += f'\n{link}'
         return self.raise_alert(alert_id, kind, text, now, image=image, skip=skip)
@@ -252,12 +272,15 @@ class Alerts:
         text = f'📞 {e["Your_rel"]} está chamando você pelo notebook da cozinha ({clock(since)}). Ligue para {e["he"]} agora.' + (f'\n{link}' if link else '')
         return self.raise_alert(f'call-{call_id}-to', 'call', text, now, recipients=[phone], notify=False)
 
-    def ring(self, call_id, kind, since, now, to_name=''):
+    def ring(self, call_id, kind, since, now, to_name='', who=None):
         """A call nobody answered yet: nudge the phones again (push only; WhatsApp keeps its own, slower reminders)."""
         waited = elapsed(now - since)
         e = terms(self.config.get().elder_relation)
-        text = (f'🚨 PEDIDO DE AJUDA sem resposta há {waited}. Ligue para {e["he"]} agora ou toque em Atender.' if kind == 'panic'
-                else f'📞 {e["Your_rel"]} continua chamando {to_name} há {waited}. Toque em Atender.' if to_name else f'📞 {e["Your_rel"]} continua chamando há {waited}. Toque em Atender.')
+        other = self.other_person(who)
+        who_calls = other or e['Your_rel']
+        text = (f'🚨 PEDIDO DE AJUDA de {other} sem resposta há {waited}. Ligue para {other} agora ou toque em Atender.' if kind == 'panic' and other
+                else f'🚨 PEDIDO DE AJUDA sem resposta há {waited}. Ligue para {e["he"]} agora ou toque em Atender.' if kind == 'panic'
+                else f'📞 {who_calls} continua chamando {to_name} há {waited}. Toque em Atender.' if to_name else f'📞 {who_calls} continua chamando há {waited}. Toque em Atender.')
         self._ring({'id': f'{kind}-{call_id}', 'kind': kind, 'created': now, 'message': text, 'image': 0, 'ring': True})
 
     def ring_notice(self, call_id, kind, text, now=None):

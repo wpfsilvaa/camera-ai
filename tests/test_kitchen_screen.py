@@ -386,7 +386,7 @@ class MonitorDisplayTests(unittest.TestCase):
                        '[{"n":"Beto","d":"10-12"},{"n":"","d":"x"}]', '[{"i":"a","a":"Ana","t":"Leite","e":1500},{"i":"b","a":"X","t":"velho","e":900}]')
         shown = desk.display()
         self.assertEqual((shown['vigia'], shown['night']), ('resting', True))
-        self.assertEqual(shown['greet'], {'name': 'Ana', 'id': '77', 'birthday': True, 'daily': False, 'age': 70, 'msgs': [], 'quiet': False})
+        self.assertEqual(shown['greet'], {'name': 'Ana', 'id': '77', 'birthday': True, 'daily': False, 'visitor': False, 'age': 70, 'msgs': [], 'quiet': False})
         self.assertEqual(shown['bdays'], [{'n': 'Beto', 'd': '10-12'}])
         self.assertEqual([r['t'] for r in shown['reminders']], ['Leite'])          # The expired one is dropped.
         clock[0] += 26

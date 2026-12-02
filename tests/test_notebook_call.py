@@ -122,6 +122,26 @@ class CallAlertTests(unittest.TestCase):
         self.assertEqual([a['kind'] for a in self.heard], ['call', 'call'])
         self.assertIn('Ainda sem resposta', self.heard[1]['message'])
 
+    def test_help_request_from_a_known_friend_says_who_is_asking(self):
+        self.monitor.who = lambda: {'name': 'Marcos', 'relation': 'friend', 'monitored': False}
+        self.ring('panic')
+        self.poll(1001)
+        self.assertIn('PEDIDO DE AJUDA: Marcos (amigo(a)) apertou o botão de ajuda', self.heard[0]['message'])
+        self.assertIn('Ligue para Marcos (amigo(a))', self.heard[0]['message'])
+        self.poll(1001 + 30)
+        self.assertIn('de Marcos (amigo(a))', self.rang[-1]['message'])
+
+    def test_call_from_a_family_member_names_her_and_the_watched_person_keeps_the_usual_text(self):
+        self.monitor.who = lambda: {'name': 'Ana', 'relation': 'family', 'monitored': False}
+        self.ring('call')
+        self.poll(1001)
+        self.assertIn('Ana está chamando a família', self.heard[0]['message'])
+        self.heard.clear()
+        self.monitor.who = lambda: {'name': '', 'monitored': True}
+        self.reading = {**self.reading, 'call': {'id': 'def', 'kind': 'call', 'state': 'ringing', 'since': 2000.0}}
+        self.poll(2001)
+        self.assertNotIn('Ana', self.heard[0]['message'])
+
     def test_a_call_to_one_person_also_sends_them_their_own_whatsapp(self):
         self.monitor.callee_phone = lambda person: '5511988887777' if person == 'p1' else None
         self.reading = {**self.reading, 'call': {'id': 'abc', 'kind': 'call', 'state': 'ringing', 'since': 1000.0, 'to': 'p1', 'to_name': 'Lorena'}}

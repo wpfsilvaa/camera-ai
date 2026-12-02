@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import cv2
@@ -13,6 +13,7 @@ import numpy as np
 
 from .body import BodyEncoder, BodyMemory, BodyAnchors, shared_encoder
 from .config import PEOPLE
+from .db import TZ
 from .faces import FaceEncoder, normalized
 from .identity_log import IdentityLog
 
@@ -76,6 +77,32 @@ def match_person(feature, gallery, threshold=.50, margin=.08):
     return person, score
 
 
+RELATIONS = {'family': 'Família', 'friend': 'Amigo(a)', 'visitor': 'Visita', 'service': 'Prestador(a)'}
+
+
+def check_relation(relation, allowed_hours=None):
+    """Validate a relation and the prestador's window ("HH:MM-HH:MM"; only kept for a prestador)."""
+    if relation not in RELATIONS:
+        raise ValueError('Relação inválida: use família, amigo, visita ou prestador.')
+    hours = (allowed_hours or '').strip() or None
+    if relation != 'service' or hours is None:
+        return relation, None
+    try:
+        start, end = (datetime.strptime(part.strip(), '%H:%M') for part in hours.split('-'))
+    except ValueError:
+        raise ValueError('Horário permitido inválido: use HH:MM-HH:MM, por exemplo 08:00-17:00.')
+    return relation, f'{start:%H:%M}-{end:%H:%M}'
+
+
+def within_hours(hours, now):
+    """Whether `now` falls in the "HH:MM-HH:MM" window (it may cross midnight); no window means always."""
+    if not hours:
+        return True
+    start, end = hours.split('-')
+    clock = f'{datetime.fromtimestamp(now, TZ):%H:%M}'
+    return start <= clock <= end if start <= end else clock >= start or clock <= end
+
+
 def recompute_identity(connection, event_id):
     tracks = connection.execute('''SELECT t.reviewed,t.person_id,p.is_father FROM person_tracks t
         LEFT JOIN people p ON p.id=t.person_id WHERE event_id=?''', (event_id,)).fetchall()
@@ -98,6 +125,7 @@ class Recognition:
         self.clothes_votes = {}   # person -> (passes in a row where the clothes looked new, when)
         self.recent_lost, self.last_boxes = [], {}   # Identities of tracks that just vanished, and the last box of every visible track.
         self.monitored = {'father'}
+        self.relations = {}       # person -> (relation, allowed hours) for everybody who is not plain family.
         self.encoder_lock = threading.Lock()
         self.condition = threading.Condition()
         self.encoder = None
@@ -243,13 +271,62 @@ class Recognition:
         self.body_memory.clear()
         self.body_anchors.clear()
 
-    def create_person(self, name):
+    def create_person(self, name, relation='family', allowed_hours=None):
+        relation, allowed_hours = check_relation(relation, allowed_hours)
         with self.lock, self.db.connect() as db:
             if db.execute('SELECT COUNT(*) FROM people').fetchone()[0] >= 30:
                 raise ValueError('Limite de 30 perfis atingido.')
             person_id = uuid.uuid4().hex
-            db.execute('INSERT INTO people(id,name,created) VALUES(?,?,?)', (person_id, name, time.time()))
+            db.execute('INSERT INTO people(id,name,created,relation,allowed_hours) VALUES(?,?,?,?,?)', (person_id, name, time.time(), relation, allowed_hours))
             self.invalidate(db)
+        return person_id
+
+    def set_relation(self, person_id, relation, allowed_hours=None):
+        """Family, friend, visitor or service provider (prestador). Only a prestador has an allowed time window."""
+        if person_id == 'father':
+            raise ValueError('O perfil principal é sempre da família.')
+        relation, allowed_hours = check_relation(relation, allowed_hours)
+        with self.lock, self.db.connect() as db:
+            if not db.execute('UPDATE people SET relation=?,allowed_hours=? WHERE id=?', (relation, allowed_hours, person_id)).rowcount:
+                raise KeyError('Pessoa não encontrada.')
+            self.invalidate(db)
+
+    def relation_of(self, person_id, now):
+        """(relation, expected): `expected` is False for a prestador outside the allowed window (then treated as a stranger)."""
+        relation, hours = self.relations.get(person_id, ('family', None))
+        return relation, relation != 'service' or within_hours(hours, now)
+
+    def unknown_visitors(self, since=None, limit=12):
+        """Recent finished detections nobody named, with their clearest faces: the "Quem é?" list."""
+        since = time.time() - 3 * 86400 if since is None else since
+        tracks = self.db.rows('''SELECT t.id,t.event_id,t.started,t.last_seen,t.suggested_id,t.similarity FROM person_tracks t JOIN events e ON e.id=t.event_id
+            WHERE e.ended IS NOT NULL AND e.kind!='manual' AND t.person_id IS NULL AND t.reviewed=0 AND t.last_seen>=?
+            AND EXISTS(SELECT 1 FROM person_samples s WHERE s.track_id=t.id AND s.model LIKE 'sface-%')
+            ORDER BY t.last_seen DESC LIMIT ?''', (since, limit))
+        names = {p['id']: p['name'] for p in self.db.rows('SELECT id,name FROM people')}
+        for track in tracks:
+            track['suggested_name'] = names.get(track['suggested_id'])
+            track['samples'] = self.db.rows('''SELECT id,created,quality FROM person_samples WHERE track_id=? AND model LIKE 'sface-%'
+                ORDER BY quality DESC LIMIT 3''', (track['id'],))
+        return tracks
+
+    def register_visitor(self, track_id, name, relation='visitor', allowed_hours=None, sample_ids=()):
+        """Name an unknown detection in one step: create the profile and teach it the chosen faces (the clearest one by default)."""
+        name = ' '.join(str(name).split())
+        if not name:
+            raise ValueError('Informe um nome.')
+        chosen = list(sample_ids)
+        if not chosen:
+            best = self.db.rows("SELECT id FROM person_samples WHERE track_id=? AND model LIKE 'sface-%' ORDER BY quality DESC LIMIT 1", (track_id,))
+            if not best:
+                raise ValueError('Esta detecção não tem um rosto nítido para ensinar.')
+            chosen = [best[0]['id']]
+        person_id = self.create_person(name[:60], relation, allowed_hours)
+        try:
+            self.confirm(track_id, person_id, sample_ids=chosen)
+        except Exception:
+            self.forget(person_id, True)   # Do not leave an empty profile behind.
+            raise
         return person_id
 
     def set_birthday(self, person_id, birthday):
@@ -607,6 +684,7 @@ class Recognition:
             self.gallery = Gallery({**r,'feature':normalized(np.frombuffer(r['feature'],dtype=np.float32))} for r in rows)
             self.names = {p['id']:p['name'] for p in self.db.rows('SELECT id,name FROM people')}
             self.monitored = {p['id'] for p in self.db.rows('SELECT id FROM people WHERE is_father=1')}
+            self.relations = {p['id']: (p['relation'], p['allowed_hours']) for p in self.db.rows("SELECT id,relation,allowed_hours FROM people WHERE relation!='family'")}
             self.revision = revision
             self.votes.clear()
             self.live.clear()
@@ -969,7 +1047,8 @@ class Recognition:
                     # Sticky name: while the same track goes on (and nobody is crossing it) it keeps its name without new proof, up to a cap per kind of proof.
                     limit=max(limit,sticky_seconds if source=='face' else min(sticky_seconds,120) if source=='body' else min(sticky_seconds,60))
                 if key in visible and 0<=age<=limit:
-                    output[key]={**item,'held':age>self.held_after,'monitored':item['person_id'] in self.monitored}
+                    relation,expected=self.relation_of(item['person_id'],now)
+                    output[key]={**item,'held':age>self.held_after,'monitored':item['person_id'] in self.monitored,'relation':relation,'expected':expected}
                     self.dropped.discard(key)
                 elif key in visible and age>limit and key not in self.dropped:
                     self.dropped.add(key)

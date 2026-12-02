@@ -41,6 +41,8 @@ PHOTOS.mkdir(exist_ok=True)
 # Per device: who triggers a presence notice. "father" and "unknown" wait for face recognition.
 AUDIENCES = ('all', 'father', 'unknown')
 IDENTIFY_SECONDS = 15
+VISIT_COOLDOWN = 30 * 60   # "Marcos chegou" at most once per person and camera in this time.
+VISITORS = {'friend': 'amigo(a)', 'visitor': 'visita', 'service': 'prestador(a)'}
 # What a device can switch off, in the order shown. Each topic covers some alert kinds; the test is always sent.
 TOPICS = {'emergency': ('Quedas, ausência e chamadas do notebook', {'fall', 'routine', 'inactivity', 'call', 'panic', 'intruder'}),
           'restricted': ('Área restrita', {'restricted'}),
@@ -86,6 +88,8 @@ class Push:
         self.last_father = {}
         self.sightings_today = None  # Callable: how many presence records of the father today (for "3rd time today").
         self.frame = None  # Set by the application: camera_id -> latest JPEG (with boxes and names) or None.
+        self.visit_handler = None  # Set by the application: (kind, camera_id, camera_name, message, now, jpeg), to also tell WhatsApp.
+        self.last_visit = {}
         self.people = None  # camera_id -> visible tracks [{'id', 'person_id', 'name'}], for the presence filter.
         self.quiet = None  # now -> True during the configured quiet hours.
         # Seams for tests: where the identity watch runs and how it waits.
@@ -155,7 +159,7 @@ class Push:
         if self.presence_devices('all', now):
             self.notify(self.presence_alert(camera_id, now, 'all',
                                             f'Alguém apareceu na câmera {camera_name} às {clock(now)}. Toque para ver ao vivo.'))
-        if self.people and (self.presence_devices('father', now) or self.presence_devices('unknown', now)):
+        if self.people and (self.presence_devices('father', now) or self.presence_devices('unknown', now) or self.visit_handler):
             self.spawn(lambda: self.watch_identity(camera_id, camera_name, now))
         return True
 
@@ -188,12 +192,41 @@ class Push:
                         again = f' Já são {times} vezes hoje.' if times >= 2 else ''
                         self.notify(self.presence_alert(camera_id, now, 'father',
                                                         f'{who[:1].upper()}{who[1:]} apareceu na câmera {camera_name} às {clock(now)}.{again}'))
+                self.announce_visit(track, camera_id, camera_name, now)
             if now >= deadline:
                 break
             self.sleep(1)
         if seen - recognized:
-            self.notify(self.presence_alert(camera_id, now, 'unknown',
-                                            f'Pessoa não reconhecida na câmera {camera_name} às {clock(started)}. Toque para ver ao vivo.'))
+            message = f'Pessoa não reconhecida na câmera {camera_name} às {clock(started)}. Toque para dizer quem é.'
+            alert = self.presence_alert(camera_id, now, 'unknown', message)
+            alert['url'] = '/?quem=1#overview'   # Opens the "Quem é?" card: name her and teach the face in one tap.
+            self.notify(alert)
+            self.tell_whatsapp('unknown', camera_id, camera_name, message, now)
+
+    def announce_visit(self, track, camera_id, camera_name, now):
+        """A named friend, visitor or prestador was recognised: "Marcos (amigo) chegou", once per cooldown."""
+        person, relation = track.get('person_id'), track.get('relation', 'family')
+        if not person or relation not in VISITORS or track.get('monitored'):
+            return
+        late = track.get('expected') is False
+        key = f'{camera_id}/{person}/{"late" if late else "ok"}'
+        if now - self.last_visit.get(key, 0) < VISIT_COOLDOWN:
+            return
+        self.last_visit[key] = now
+        name = (track.get('name') or '').strip() or 'Alguém'
+        message = (f'{name} ({VISITORS[relation]}) apareceu na câmera {camera_name} às {clock(now)}, fora do horário combinado.' if late
+                   else f'{name} ({VISITORS[relation]}) chegou — câmera {camera_name}, {clock(now)}.')
+        alert = self.presence_alert(camera_id, now, 'unknown', message)
+        alert['id'] = f'visit-{camera_id}-{person}-{int(now)}'
+        self.notify(alert)
+        self.tell_whatsapp('late' if late else 'visit', camera_id, camera_name, message, now)
+
+    def tell_whatsapp(self, kind, camera_id, camera_name, message, now):
+        if self.visit_handler:
+            try:
+                self.visit_handler(kind, camera_id, camera_name, message, now, self.frame(camera_id) if self.frame else None)
+            except Exception:
+                log.exception('Falha ao avisar a visita por WhatsApp')
 
     def save_photo(self, camera_id, now):
         """Keep the current camera image for the notification; returns its URL or None."""
@@ -227,7 +260,7 @@ class Push:
                               'tag': alert['id'], 'urgent': alert['kind'] in URGENT and not calm, 'ring': bool(alert.get('ring')), 'image': photo,
                               # Alerts tied to a camera get "Ver ao vivo" and "Conversar" buttons.
                               'camera': camera,
-                              'url': f'/?camera={quote(camera)}#overview' if camera else '/?answer=1#overview' if alert['kind'] in ('call', 'panic') else '/#overview'}, ensure_ascii=False)
+                              'url': alert.get('url') or f'/?camera={quote(camera)}#overview' if camera else '/?answer=1#overview' if alert['kind'] in ('call', 'panic') else '/#overview'}, ensure_ascii=False)
         if alert['kind'] == 'presence':
             rows = self.presence_devices(alert.get('audience', 'all'), alert.get('created') or time.time())
         else:

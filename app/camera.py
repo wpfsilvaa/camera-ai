@@ -348,7 +348,7 @@ class CameraWorker:
 
     def check_street(self, boxes, ids, labels, frame, now, settings):
         """Street mode: tell the application whether someone nobody recognised is in view."""
-        stranger=any(key is not None and not labels.get(str(key),{}).get('person_id') for key in ids)
+        stranger=any(key is not None and (not labels.get(str(key),{}).get('person_id') or labels[str(key)].get('expected') is False) for key in ids)   # A prestador outside the allowed hours counts as a stranger.
         def jpeg():
             encoded,data=cv2.imencode('.jpg',resize_width(draw_zones(annotate(frame,boxes,ids,labels),[],RESTRICTED_COLOR),1280),[cv2.IMWRITE_JPEG_QUALITY,85])
             return data.tobytes() if encoded else None
@@ -364,7 +364,7 @@ class CameraWorker:
         started=zone.update(now,len(inside))=='start'
         if any(key in self.restricted.watched for key in inside):
             kind='father'
-        elif any(label.get('person_id') and not label.get('monitored') and label['person_id']!=FATHER for label in labels.values()):
+        elif any(label.get('person_id') and not label.get('monitored') and label['person_id']!=FATHER and label.get('relation','family')=='family' for label in labels.values()):
             kind='family'   # Someone registered who is not monitored is in view: probably them at the fridge.
         else:
             kind='unknown'
@@ -373,7 +373,7 @@ class CameraWorker:
             return data.tobytes() if encoded else None
         self.log_visits(now,settings,next((labels.get(str(k),{}).get('name') for k in inside if labels.get(str(k),{}).get('name')),None),kind,snapshot)
         if started and settings.restricted_pause_with_family and any(
-                label.get('person_id') and not label.get('monitored') and label['person_id']!=FATHER for label in labels.values()):
+                label.get('person_id') and not label.get('monitored') and label['person_id']!=FATHER and label.get('relation','family')=='family' for label in labels.values()):
             return   # Family is with him: the visit is still counted, but nobody needs a warning.
         if started and settings.restricted_reminder and self.on_reminder and now-self.last_reminder>=REMINDER_GAP \
                 and any(key in self.restricted.watched for key in inside):
@@ -733,7 +733,7 @@ class CameraWorker:
                     self.report_stall(lap,event_id is not None)
                     rates.append(time.perf_counter())
                     fps=(len(rates)-1)/(rates[-1]-rates[0]) if len(rates)>1 else 0
-                    tracks=[{'id':key,'name':labels.get(str(key),{}).get('name'),'person_id':labels.get(str(key),{}).get('person_id'),'monitored':bool(labels.get(str(key),{}).get('monitored')),'lying_seconds':round(lying[key]) if key in lying else None,
+                    tracks=[{'id':key,'name':labels.get(str(key),{}).get('name'),'person_id':labels.get(str(key),{}).get('person_id'),'monitored':bool(labels.get(str(key),{}).get('monitored')),'relation':labels.get(str(key),{}).get('relation','family'),'expected':labels.get(str(key),{}).get('expected',True),'lying_seconds':round(lying[key]) if key in lying else None,
                              'held':labels.get(str(key),{}).get('held',False),
                              'source':labels.get(str(key),{}).get('source')} for key in ids]
                     self.update(state='online',error=None,people=count,last_frame=now,event_id=event_id,

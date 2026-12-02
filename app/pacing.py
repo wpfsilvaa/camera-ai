@@ -213,6 +213,9 @@ class Greeter:
             if person and name and now - self.last.get(person, -self.cooldown) >= self.cooldown:
                 self.last[person] = now
                 self.last_any = now
+                if track.get('relation', 'family') != 'family':   # A friend, visitor or prestador is welcomed: no birthday or daily briefing.
+                    self.current = {'name': name, 'id': int(now), 'person': person, 'visitor': True, 'until': now + self.seconds}
+                    break
                 age = birthday_today((birthdays or {}).get(person), today) if today and birthdays else None
                 self.current = {'name': name, 'id': int(now), 'person': person, 'until': now + (BIRTHDAY_SECONDS if age is not None else self.seconds)}
                 if age is not None:

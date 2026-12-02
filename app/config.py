@@ -4,6 +4,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -259,6 +260,9 @@ class Settings(CameraSettings):
     notebook_panic_enabled: bool = True
     # The kitchen screen greets recognised people by first name ("Bom dia, Waldemar").
     notebook_greeting_enabled: bool = True
+    # Visitors: tell WhatsApp when a stranger shows up ("unknown"), on every visitor/prestador arrival too ("all"), or never ("off").
+    visit_whatsapp: Literal['off', 'unknown', 'all'] = 'unknown'
+    kiosk_greet_visitors: bool = True   # The kitchen screen also greets friends and visitors by name ("Bem-vindo, Marcos!").
     # Idle kitchen screen: family photos by day (buttons appear on touch), black at night.
     notebook_photo_frame_enabled: bool = True
     kiosk_slide_seconds: int = Field(default=15, ge=5, le=120)       # Seconds each photo stays on screen.

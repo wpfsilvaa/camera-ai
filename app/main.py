@@ -85,6 +85,16 @@ def guard_house(camera_id, camera_name, stranger, now, make_jpeg):
 cameras.street_handler = guard_house
 
 
+def tell_visit(kind, camera_id, camera_name, message, now, jpeg):
+    """Visitor notices by WhatsApp, as far as the setting allows (push already went out)."""
+    mode = config.get().visit_whatsapp
+    if mode == 'all' or (mode == 'unknown' and kind == 'unknown'):
+        alerts.visit(kind, camera_id, message, jpeg, now)
+
+
+push.visit_handler = tell_visit
+
+
 def latest_frame(camera_id):
     worker = cameras.get(camera_id)
     with worker.lock:
@@ -93,6 +103,19 @@ def latest_frame(camera_id):
 
 push.frame = latest_frame
 notebook.frame = lambda: latest_frame('main')
+
+
+def who_is_here():
+    """Who the kitchen camera recognises right now, so a call or help request says who pressed the button (the monitored person wins)."""
+    snapshot = next((c for c in cameras.snapshots() if c['id'] == 'main'), {})
+    named = [t for t in snapshot.get('tracks') or [] if t.get('person_id') and t.get('name')]
+    if not named or any(t.get('monitored') for t in named):
+        return {'name': '', 'monitored': True} if named else None
+    first = named[0]
+    return {'name': ' '.join((first['name'] or '').split()), 'relation': first.get('relation', 'family'), 'monitored': False}
+
+
+notebook.who = who_is_here
 
 
 def zones_picture():
@@ -188,12 +211,15 @@ def vigia_for_kitchen():
         info['bdays'] = json.dumps([{'n': first_name(p['name']), 'd': p['birthday'][5:]} for p in people.values()][:20], ensure_ascii=False)
     night_black = night_light or (bool(info['night']) and settings.kiosk_night_mode == 'black')
     if not night_black:   # A dark screen cannot show a greeting or a message, so nothing is consumed then.
-        greeting = greeter.update(camera.get('tracks') or [], now, {i: p['birthday'] for i, p in people.items()} if settings.kiosk_birthdays_enabled else None, datetime.fromtimestamp(now, TZ).date())
+        greeted_tracks = [t for t in camera.get('tracks') or [] if settings.kiosk_greet_visitors or t.get('relation', 'family') == 'family']
+        greeting = greeter.update(greeted_tracks, now, {i: p['birthday'] for i, p in people.items()} if settings.kiosk_birthdays_enabled else None, datetime.fromtimestamp(now, TZ).date())
         if greeting:
             info.update(greet=greeting['name'], greet_id=greeting['id'])
             if not config.get().notebook_greeting_enabled:
                 info['greet_quiet'] = 1
-            if greeting.get('birthday') and config.get().notebook_greeting_enabled:
+            if greeting.get('visitor') and config.get().notebook_greeting_enabled:
+                info.update(greet_kind='visitor')
+            elif greeting.get('birthday') and config.get().notebook_greeting_enabled:
                 info.update(greet_kind='birthday', age=greeting['age'])
             elif greeting.get('daily') and settings.kiosk_daily_briefing and config.get().notebook_greeting_enabled:
                 info.update(greet_kind='daily')

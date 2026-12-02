@@ -56,6 +56,8 @@ class NotebookMonitor:
     def __init__(self, alerts, config=default_config, token=notebook_token):
         self.alerts, self.config, self.token = alerts, config, token
         self.frame = None  # Callable returning the camera's current JPEG (attached to call alerts).
+        self.who = None  # Callable: who is recognised in front of the camera right now ({'name','relation','monitored'} or None).
+        self.call_who = {}  # call id -> who pressed it, decided when the call first rang.
         self.ring_state = None  # The call currently being re-announced: {'id', 'kind', 'since', 'last'}.
         self.read = None  # Called with message ids the person confirmed on the screen.
         self.confirmed = []  # Acks already stored: tell the screen it can forget them.
@@ -253,21 +255,28 @@ class NotebookMonitor:
             return
         kind, since = call['kind'], call['since']
         to_name = call.get('to_name') or ''
+        if call['id'] not in self.call_who:   # Decided once, at the first ring: who is in front of the camera when the button was pressed.
+            try:
+                found = self.who() if self.who else None
+            except Exception:
+                found = None
+            self.call_who = {call['id']: found}
+        who = self.call_who[call['id']]
         if not self.alerts.exists(f'{kind}-{call["id"]}'):
             jpeg = self.frame() if self.frame else None
             phone = self.callee_phone(call.get('to')) if call.get('to') and self.callee_phone else None
-            self.alerts.notebook_call(call['id'], kind, jpeg, since, now, to_name=to_name, skip=phone)
+            self.alerts.notebook_call(call['id'], kind, jpeg, since, now, to_name=to_name, skip=phone, who=who)
             if phone:   # The person asked for by name also gets a WhatsApp message of their own.
                 self.alerts.call_to_person(call['id'], since, phone, now)
         for number in range(1, min(int((now - since) // REMINDER_SECONDS), REMINDERS[kind]) + 1):
-            self.alerts.notebook_call(call['id'], kind, None, since, now, reminder=number, to_name=to_name)
+            self.alerts.notebook_call(call['id'], kind, None, since, now, reminder=number, to_name=to_name, who=who)
         # Push again every few seconds, like a phone that keeps ringing (the first alert above counts as the first ring).
         state = self.ring_state
         if state is None or state['id'] != call['id']:
             state = self.ring_state = {'id': call['id'], 'kind': kind, 'since': since, 'last': now}
         if now - since <= RING_LIMIT[kind] and now - state['last'] >= RING_SECONDS:
             state['last'] = now
-            self.alerts.ring(call['id'], kind, since, now, to_name=to_name)
+            self.alerts.ring(call['id'], kind, since, now, to_name=to_name, who=who)
 
     def finish_ring(self, call, now):
         """The call stopped ringing: say how it ended, replacing the notification that kept nudging the phones."""

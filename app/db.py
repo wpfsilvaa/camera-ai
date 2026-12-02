@@ -196,6 +196,11 @@ class Database:
                 db.execute('ALTER TABLE people ADD COLUMN phone TEXT')   # WhatsApp number (digits with country code) of a family member the screen can call by name.
             if 'birthday' not in {r['name'] for r in db.execute('PRAGMA table_info(people)')}:
                 db.execute('ALTER TABLE people ADD COLUMN birthday TEXT')   # ISO date (YYYY-MM-DD), used for the kitchen screen's greeting.
+            people_columns = {r['name'] for r in db.execute('PRAGMA table_info(people)')}
+            if 'relation' not in people_columns:
+                db.execute("ALTER TABLE people ADD COLUMN relation TEXT NOT NULL DEFAULT 'family'")   # family / friend / visitor / service (prestador).
+            if 'allowed_hours' not in people_columns:
+                db.execute('ALTER TABLE people ADD COLUMN allowed_hours TEXT')   # "HH:MM-HH:MM": a prestador fora dessa janela conta como desconhecido.
             track_columns = {r['name'] for r in db.execute('PRAGMA table_info(person_tracks)')}
             if 'diagnostic' not in track_columns:
                 db.execute("ALTER TABLE person_tracks ADD COLUMN diagnostic TEXT NOT NULL DEFAULT '{}'")
