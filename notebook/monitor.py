@@ -381,9 +381,13 @@ class DisplayPower:
     `commands` is injectable for tests; each entry takes (on: bool) and returns True when it worked.
     """
 
-    def __init__(self, commands=None):
+    REASSERT = 15   # Seconds: repeat "off" this often, since a resume or a mouse move switches the panel on behind our back.
+
+    def __init__(self, commands=None, clock=time.monotonic):
         self.commands = commands or [self._hyprland, self._x11]
+        self.clock = clock
         self.state = True        # What we last asked for.
+        self.applied_at = 0      # When it was last applied.
         self.input_wake = None   # Hyprland instance where input-wakes-screen was already enabled.
 
     @staticmethod
@@ -423,11 +427,13 @@ class DisplayPower:
         return bool(result and result.returncode == 0)
 
     def set(self, on):
-        if on == self.state:
+        # "On" sticks; "off" is sent again now and then: after a suspend (hypridle's after_sleep_cmd) or a mouse move
+        # Hyprland switches the panel on by itself, and without this it would stay lit all night.
+        if on == self.state and (on or self.clock() - self.applied_at < self.REASSERT):
             return True
         for command in self.commands:
             if command(on):
-                self.state = on
+                self.state, self.applied_at = on, self.clock()
                 return True
         return False
 

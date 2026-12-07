@@ -313,7 +313,7 @@ class ScreenScheduleTests(unittest.TestCase):
             self.calls.append(on)
             return True
 
-        self.power = monitor.DisplayPower(commands=[command])
+        self.power = monitor.DisplayPower(commands=[command], clock=lambda: self.now[0])
         self.schedule = monitor.ScreenSchedule(self.power, clock=lambda: self.now[0])
 
     def test_off_at_night_on_with_a_touch_and_back_off_after_the_hold(self):
@@ -329,6 +329,18 @@ class ScreenScheduleTests(unittest.TestCase):
         self.schedule.configure('off', hold=45)
         self.schedule.step()
         self.assertEqual(self.calls, [False, True, False])
+
+    def test_off_is_sent_again_when_something_else_switched_the_panel_on(self):
+        # Hyprland lights the panel by itself after a suspend or a mouse move; "off" must be repeated, not trusted.
+        self.schedule.configure('off', hold=45)
+        self.schedule.step()
+        self.now[0] += monitor.DisplayPower.REASSERT - 1
+        self.schedule.configure('off', hold=45)
+        self.schedule.step()
+        self.assertEqual(self.calls, [False])
+        self.now[0] += 2
+        self.schedule.step()
+        self.assertEqual(self.calls, [False, False])
 
     def test_the_dashboard_saying_on_or_nothing_keeps_the_panel_on(self):
         self.schedule.configure('on')
